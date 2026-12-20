@@ -29,7 +29,11 @@ import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 val Bg = Color(0xFF05070B)
 val Surf = Color(0xFF111A2B)
@@ -39,7 +43,13 @@ val Amber = Color(0xFFFFB020)
 val Red = Color(0xFFFF5252)
 val Muted = Color(0xFF9FB0C8)
 
-val TYPES = listOf("Sepeda motor", "Mobil", "Mobil diesel", "Kendaraan lainnya")
+val TYPES = listOf("Sepeda motor", "Mobil", "Mobil diesel", "Kendaraan listrik")
+val BRANDS = mapOf(
+    "Sepeda motor" to listOf("Honda", "Yamaha", "Suzuki", "Kawasaki", "Vespa", "TVS", "KTM", "Lainnya"),
+    "Mobil" to listOf("Toyota", "Daihatsu", "Honda", "Mitsubishi", "Suzuki", "Nissan", "Hyundai", "Wuling", "Lainnya"),
+    "Mobil diesel" to listOf("Toyota", "Mitsubishi", "Isuzu", "Hyundai", "Lainnya"),
+    "Kendaraan listrik" to listOf("Wuling", "Hyundai", "BYD", "Toyota", "Lainnya")
+)
 val FUELS = listOf("Pertalite", "Pertamax", "Pertamax Turbo", "Solar", "Dexlite", "Lainnya")
 val CATS = listOf("Bensin", "Oli", "Servis", "Suku cadang", "Perjalanan", "Lainnya")
 const val NODATA = "belum ada data"
@@ -59,7 +69,9 @@ class Store(val db: Db, val prefs: SharedPreferences) {
         val vs = db.vehicles()
         return vs.firstOrNull { it.id == activeId } ?: vs.firstOrNull()
     }
-    fun price(f: String): Double = prefs.getFloat("price_$f", 10000f).toDouble()
+    fun price(f: String): Double = prefs.getFloat("price_$f", if (f == "Listrik") 2500f else 10000f).toDouble()
+    fun priceFor(v: Vehicle): Double =
+        price(if (v.type == "Kendaraan listrik") "Listrik" else if (v.fuel in FUELS) v.fuel else "Pertalite")
     fun setPrice(f: String, p: Double) { prefs.edit().putFloat("price_$f", p.toFloat()).apply() }
     fun speed(): Double = prefs.getFloat("speed", 40f).toDouble()
     fun setSpeed(s: Double) { prefs.edit().putFloat("speed", s.toFloat()).apply() }
@@ -68,6 +80,7 @@ class Store(val db: Db, val prefs: SharedPreferences) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Catalog.load(this)
         val store = Store(Db(this), getSharedPreferences("ridecare", MODE_PRIVATE))
         setContent {
             MaterialTheme(
@@ -173,6 +186,33 @@ fun Small(text: String) { Text(text, fontSize = 12.sp, color = Muted) }
 
 fun stColor(s: Status): Color = when (s) { Status.OK -> Green; Status.SOON -> Amber; Status.OVER -> Red }
 
+fun statusLabel(s: String): String = when (s) {
+    ST_FOUND -> "DATA DITEMUKAN (database)"
+    ST_EST -> "ESTIMASI, bukan spesifikasi pabrikan"
+    ST_MAN -> "DATA MANUAL (diisi pengguna)"
+    else -> "Belum ada status data"
+}
+
+fun statusColor(s: String): Color = when (s) {
+    ST_FOUND -> Green
+    ST_EST -> Amber
+    ST_MAN -> Blue
+    else -> Muted
+}
+
+fun dueText(i: Item, odo: Double): String {
+    val parts = ArrayList<String>()
+    if (i.intKm > 0) {
+        val rem = i.lastKm + i.intKm - odo
+        parts.add(if (rem >= 0) n(i.lastKm + i.intKm, 0) + " km (sisa " + n(rem, 0) + " km)" else "terlambat " + n(-rem, 0) + " km")
+    }
+    if (i.intDays > 0) {
+        try { parts.add(LocalDate.parse(i.lastDate).plusDays(i.intDays.toLong()).toString()) } catch (e: Exception) { }
+    }
+    return if (parts.isEmpty()) "-" else parts.joinToString(" atau ")
+}
+
+
 @Composable
 fun NoVehicle(go: (Int) -> Unit) {
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -212,7 +252,7 @@ fun Dashboard(st: Store, go: (Int) -> Unit) {
         val m = ym.minusMonths(i.toLong())
         m.monthValue.toString() to logs.filter { it.date.startsWith(m.toString()) }.sumOf { it.amount }
     }
-    val per100 = if (v.kmpl > 0) 100 / v.kmpl * st.price(v.fuel.ifBlank { "Pertalite" }) else 0.0
+    val per100 = if (v.kmpl > 0) 100 / v.kmpl * st.priceFor(v) else 0.0
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Panel {
             Small("Kendaraan aktif: " + v.type)
@@ -239,6 +279,7 @@ fun Dashboard(st: Store, go: (Int) -> Unit) {
             if (next == null) Text("Belum ada jadwal", color = Muted) else {
                 val s = statusOf(ratio(next, v.odo))
                 Text(next.name + ": " + s.label.replace("Oli masih aman", "Aman"), color = stColor(s))
+                Small("Jadwal: " + dueText(next, v.odo))
             }
         }
         Panel {
@@ -260,40 +301,66 @@ fun Dashboard(st: Store, go: (Int) -> Unit) {
 fun Hitung(st: Store, go: (Int) -> Unit) {
     val v = remember(st.rev, st.activeId) { st.active() }
     if (v == null) { NoVehicle(go); return }
+    val ev = v.type == "Kendaraan listrik"
+    val unit = if (ev) "kWh" else "liter"
     var dist by remember(v.id) { mutableStateOf("") }
     var round by remember(v.id) { mutableStateOf(false) }
-    var cons by remember(v.id) { mutableStateOf(if (v.kmpl > 0) trim(v.kmpl) else "") }
-    var fuelT by remember(v.id) { mutableStateOf(if (v.fuel in FUELS) v.fuel else FUELS[0]) }
-    var price by remember(v.id) { mutableStateOf(trim(st.price(if (v.fuel in FUELS) v.fuel else FUELS[0]))) }
+    var cons by remember(v.id, v.kmpl) { mutableStateOf(if (v.kmpl > 0) trim(v.kmpl) else "") }
+    var fuelT by remember(v.id) { mutableStateOf(if (ev) "Listrik" else if (v.fuel in FUELS) v.fuel else FUELS[0]) }
+    var price by remember(v.id) { mutableStateOf(trim(st.price(if (ev) "Listrik" else if (v.fuel in FUELS) v.fuel else FUELS[0]))) }
     var speed by remember { mutableStateOf(trim(st.speed())) }
+    var level by remember(v.id) { mutableStateOf("") }
     var addOdo by remember { mutableStateOf(true) }
     var note by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf("") }
-    val km = dist.d() * (if (round) 2 else 1)
+    val km1 = dist.d()
+    val kmT = km1 * (if (round) 2 else 1)
     val c = cons.d()
-    val liters = if (c > 0) km / c else 0.0
-    val cost = liters * price.d()
+    val p = price.d()
+    val l1 = if (c > 0) km1 / c else 0.0
+    val liters = l1 * (if (round) 2 else 1)
+    val cost1 = l1 * p
+    val cost = liters * p
+    val range = if (c > 0 && v.tank > 0) c * v.tank else 0.0
+    val lvl = level.d()
     val sp = speed.d()
-    val mins = if (sp > 0) (km / sp * 60).roundToInt() else 0
+    val mins = if (sp > 0) (kmT / sp * 60).roundToInt() else 0
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Kalkulator perjalanan", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Small("Kendaraan: " + v.name + ". Jarak diisi manual; peta dan rute otomatis menyusul di tahap berikutnya.")
+        Small("Kendaraan: " + v.name + (if (v.status.isNotBlank()) " | Data: " + v.status else "") + ". Jarak diisi manual; peta dan rute otomatis menyusul di tahap berikutnya.")
         F("Jarak sekali jalan (km)", dist, true) { dist = it; saved = "" }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Switch(checked = round, onCheckedChange = { round = it })
             Text("  Pulang-pergi")
         }
-        F("Konsumsi BBM (km per liter)", cons, true) { cons = it }
-        Text("Jenis BBM", color = Muted)
-        Chips(FUELS, fuelT) { fuelT = it; price = trim(st.price(it)) }
-        F("Harga BBM per liter (Rp)", price, true) { price = it; st.setPrice(fuelT, it.d()) }
+        F(if (ev) "Konsumsi (km per kWh)" else "Konsumsi BBM (km per liter)", cons, true) { cons = it }
+        if (c <= 0) Text("Konsumsi belum ada data. Isi di sini, atau cari spesifikasi di tab Kendaraan.", color = Amber, fontSize = 12.sp)
+        else Small("Angka konsumsi berasal dari klaim, uji, atau estimasi. Di jalan bisa berbeda.")
+        if (range > 0) Small("Estimasi jarak tempuh tangki penuh: sekitar " + n(range, 0) + " km (tangki " + n(v.tank) + " liter)")
+        if (!ev) {
+            Text("Jenis BBM", color = Muted)
+            Chips(FUELS, fuelT) { fuelT = it; price = trim(st.price(it)) }
+        }
+        F(if (ev) "Harga listrik per kWh (Rp)" else "Harga BBM per liter (Rp)", price, true) { price = it; st.setPrice(fuelT, it.d()) }
         F("Kecepatan rata-rata (km/jam)", speed, true) { speed = it; if (it.d() > 0) st.setSpeed(it.d()) }
-        if (km > 0) {
+        F((if (ev) "Energi di baterai sekarang (kWh" else "BBM di tangki sekarang (liter") + ", opsional)", level, true) { level = it }
+        if (km1 > 0 && c > 0) {
             Panel {
-                KV("Jarak total", n(km) + " km")
+                KV("Jarak total", n(kmT) + " km")
                 KV("Estimasi waktu", if (mins > 0) (mins / 60).toString() + " jam " + (mins % 60) + " menit" else "-")
-                KV("Kebutuhan bensin", if (c > 0) n(liters, 2) + " liter" else "isi konsumsi BBM")
-                KV("Estimasi biaya", rp(cost))
+                KV((if (ev) "Energi dibutuhkan" else "BBM dibutuhkan"), n(liters, 2) + " " + unit)
+                KV("Biaya sekali jalan", rp(cost1))
+                KV("Biaya pulang-pergi", rp(cost1 * 2))
+                KV("Biaya perjalanan ini", rp(cost))
+                if (v.tank > 0 && liters > v.tank) {
+                    val refill = ceil(liters / v.tank).toInt() - 1
+                    Text("Melebihi satu tangki penuh: perlu isi ulang minimal " + refill + " kali.", color = Amber, fontSize = 13.sp)
+                }
+                if (lvl > 0) {
+                    val rem = lvl - liters
+                    if (rem >= 0) KV("Sisa setelah perjalanan", n(rem, 2) + " " + unit + " (sekitar " + n(rem * c, 0) + " km)")
+                    else Text("Kurang " + n(-rem, 2) + " " + unit + ". Isi dulu sebelum berangkat.", color = Red, fontSize = 13.sp)
+                } else Small("Isi jumlah di tangki sekarang untuk melihat sisa setelah perjalanan.")
             }
             F("Catatan (opsional)", note) { note = it }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -302,8 +369,8 @@ fun Hitung(st: Store, go: (Int) -> Unit) {
             }
             Button(modifier = Modifier.fillMaxWidth(), onClick = {
                 st.db.addLog(LogEntry(0, v.id, today(), "Perjalanan",
-                    note.ifBlank { "Perjalanan" } + (if (round) " (PP)" else ""), cost, liters, km, if (addOdo) v.odo + km else 0.0))
-                if (addOdo) st.db.setOdo(v.id, v.odo + km)
+                    note.ifBlank { "Perjalanan" } + (if (round) " (PP)" else ""), cost, liters, kmT, if (addOdo) v.odo + kmT else 0.0))
+                if (addOdo) st.db.setOdo(v.id, v.odo + kmT)
                 st.bump(); dist = ""; note = ""; saved = "Perjalanan disimpan ke riwayat."
             }) { Text("Simpan ke riwayat") }
         }
@@ -324,7 +391,7 @@ fun Kendaraan(st: Store) {
         vs.forEach { v ->
             Panel {
                 Text(v.name.ifBlank { "Tanpa nama" } + if (v.id == act?.id) "  (aktif)" else "", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Small(v.type + ", " + n(v.odo, 0) + " km")
+                Small(v.type + ", " + n(v.odo, 0) + " km" + (if (v.status.isNotBlank()) " | Data: " + v.status else ""))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (v.id != act?.id) TextButton(onClick = { st.setActive(v.id); st.bump() }) { Text("Pakai") }
                     TextButton(onClick = { edit = v }) { Text("Ubah") }
@@ -335,16 +402,21 @@ fun Kendaraan(st: Store) {
         if (act != null) {
             Panel {
                 Text("Spesifikasi dan performa", fontWeight = FontWeight.Bold)
+                Text(statusLabel(act.status), color = statusColor(act.status), fontWeight = FontWeight.Bold)
+                if (act.src.isNotBlank()) Small("Sumber: " + act.src)
                 KV("Kapasitas mesin", if (act.cc > 0) act.cc.toString() + " cc" else NODATA)
-                KV("Jenis mesin", act.engine.ifBlank { NODATA })
+                KV("Jumlah silinder", if (act.cyl > 0) act.cyl.toString() else NODATA)
                 KV("Bahan bakar", act.fuel.ifBlank { NODATA })
                 KV("Tenaga", act.hp.ifBlank { NODATA })
                 KV("Torsi", act.torque.ifBlank { NODATA })
                 KV("Kecepatan maksimum", act.vmax.ifBlank { NODATA })
                 KV("Konsumsi BBM", if (act.kmpl > 0) n(act.kmpl) + " km/L" else NODATA)
                 KV("Kapasitas tangki", if (act.tank > 0) n(act.tank) + " liter" else NODATA)
+                Small("Jenis mesin: " + act.engine.ifBlank { NODATA })
+                Small("Spesifikasi servis: " + act.svc.ifBlank { NODATA })
+                if (act.note.isNotBlank()) Small(act.note)
                 Spacer(Modifier.height(6.dp))
-                Small("Data diisi sendiri dari buku manual atau brosur resmi. Aplikasi tidak menebak spesifikasi. Kecepatan maksimum bukan rekomendasi kecepatan berkendara di jalan umum.")
+                Small("Tekan Ubah untuk mencari ulang spesifikasi. Kecepatan maksimum bukan rekomendasi kecepatan berkendara di jalan umum.")
             }
         }
     }
@@ -363,47 +435,153 @@ fun Kendaraan(st: Store) {
 
 @Composable
 fun VehicleDialog(st: Store, e: Vehicle?, close: () -> Unit) {
-    var type by remember { mutableStateOf(e?.type ?: TYPES[0]) }
+    val scope = rememberCoroutineScope()
+    val mine = remember { st.db.mySpecs() }
+    var type by remember { mutableStateOf(e?.type?.takeIf { it in TYPES } ?: TYPES[0]) }
     var brand by remember { mutableStateOf(e?.brand ?: "") }
     var model by remember { mutableStateOf(e?.model ?: "") }
     var year by remember { mutableStateOf(if ((e?.year ?: 0) > 0) e!!.year.toString() else "") }
     var cc by remember { mutableStateOf(if ((e?.cc ?: 0) > 0) e!!.cc.toString() else "") }
+    var odo by remember { mutableStateOf(trim(e?.odo ?: 0.0)) }
+    var query by remember { mutableStateOf("") }
     var engine by remember { mutableStateOf(e?.engine ?: "") }
-    var fuel by remember { mutableStateOf(e?.fuel?.ifBlank { FUELS[0] } ?: FUELS[0]) }
+    var cyl by remember { mutableStateOf(if ((e?.cyl ?: 0) > 0) e!!.cyl.toString() else "") }
+    var fuel by remember { mutableStateOf(e?.fuel ?: "") }
     var kmpl by remember { mutableStateOf(if ((e?.kmpl ?: 0.0) > 0) trim(e!!.kmpl) else "") }
     var tank by remember { mutableStateOf(if ((e?.tank ?: 0.0) > 0) trim(e!!.tank) else "") }
-    var odo by remember { mutableStateOf(trim(e?.odo ?: 0.0)) }
     var hp by remember { mutableStateOf(e?.hp ?: "") }
     var torque by remember { mutableStateOf(e?.torque ?: "") }
     var vmax by remember { mutableStateOf(e?.vmax ?: "") }
+    var svc by remember { mutableStateOf(e?.svc ?: "") }
+    var status by remember { mutableStateOf(e?.status ?: "") }
+    var src by remember { mutableStateOf(e?.src ?: "") }
+    var note by remember { mutableStateOf(e?.note ?: "") }
+    var manual by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var saveMine by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+
+    fun fill(r: Resolved) {
+        if (r.status.isBlank()) { msg = r.note; manual = true; return }
+        msg = ""
+        status = r.status; src = r.src; note = r.note
+        engine = r.engine; cyl = if (r.cyl > 0) r.cyl.toString() else ""
+        fuel = r.fuel
+        kmpl = if (r.kmpl > 0) trim(r.kmpl) else ""
+        tank = if (r.tank > 0) trim(r.tank) else ""
+        hp = r.hp; torque = r.torque; vmax = r.vmax; svc = r.svc
+        if (cc.isBlank() && r.cc > 0) cc = r.cc.toString()
+    }
+
+    fun run() {
+        val t = type
+        val b = brand
+        val m = model
+        val y = year.toIntOrNull() ?: 0
+        val c = cc.toIntOrNull() ?: 0
+        scope.launch {
+            searching = true
+            val r = withContext(Dispatchers.Default) { Catalog.resolve(t, b, m, y, c, mine) }
+            fill(r)
+            searching = false
+        }
+    }
+
+    fun man(block: () -> Unit) {
+        block()
+        status = ST_MAN; src = "Diisi pengguna"; note = ""
+    }
+
+    val hits = remember(query) { if (query.trim().length >= 2) Catalog.search(query, mine) else emptyList() }
+    val brands = BRANDS[type] ?: emptyList()
+
     AlertDialog(
         onDismissRequest = close,
         title = { Text(if (e == null) "Tambah kendaraan" else "Ubah kendaraan") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Chips(TYPES, type) { type = it }
+                F("Cari model (mis. beat, nmax, avanza)", query) { query = it }
+                hits.forEach { s ->
+                    TextButton(onClick = {
+                        type = s.cat; brand = s.brand; model = s.model; cc = s.cc.toString(); query = ""
+                        run()
+                    }) {
+                        Text(s.brand + " " + s.model + " (" + s.cc + " cc, " + (if (s.yearFrom > 0) s.yearFrom.toString() + " ke atas" else "semua tahun") + ")")
+                    }
+                }
+                Text("Merek", color = Muted)
+                Chips(brands, if (brand in brands) brand else "") { brand = if (it == "Lainnya") "" else it }
                 F("Merek", brand) { brand = it }
                 F("Model / tipe", model) { model = it }
                 F("Tahun produksi", year, true) { year = it }
                 F("Kapasitas mesin (cc)", cc, true) { cc = it }
-                F("Jenis mesin (mis. 1 silinder, 4 langkah)", engine) { engine = it }
-                Text("Jenis bahan bakar", color = Muted)
-                Chips(FUELS, fuel) { fuel = it }
-                F("Konsumsi BBM (km/L)", kmpl, true) { kmpl = it }
-                F("Kapasitas tangki (liter)", tank, true) { tank = it }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { run() }, enabled = !searching) { Text(if (status.isBlank()) "Cari spesifikasi" else "Cari ulang spesifikasi") }
+                    if (searching) {
+                        Spacer(Modifier.width(10.dp))
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("  Mencari...", color = Muted)
+                    }
+                }
+                if (msg.isNotBlank()) Text(msg, color = Amber, fontSize = 13.sp)
+                if (status.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(statusLabel(status), color = statusColor(status), fontWeight = FontWeight.Bold)
+                    if (src.isNotBlank()) Small("Sumber: " + src)
+                    if (note.isNotBlank()) Small(note)
+                }
+                Spacer(Modifier.height(6.dp))
+                KV("Konsumsi BBM", if (kmpl.d() > 0) kmpl + " km/L" else NODATA)
+                KV("Kapasitas tangki", if (tank.d() > 0) tank + " liter" else NODATA)
+                KV("Bahan bakar", fuel.ifBlank { NODATA })
+                KV("Jumlah silinder", cyl.ifBlank { NODATA })
+                KV("Tenaga", hp.ifBlank { NODATA })
+                KV("Torsi", torque.ifBlank { NODATA })
+                KV("Kecepatan maksimum", vmax.ifBlank { NODATA })
+                if (engine.isNotBlank()) Small("Mesin: " + engine)
+                if (svc.isNotBlank()) Small("Servis: " + svc)
+                TextButton(onClick = { manual = !manual }) { Text(if (manual) "Tutup pengeditan manual" else "Ubah spesifikasi manual") }
+                if (manual) {
+                    F("Konsumsi BBM (km/L)", kmpl, true) { x -> man { kmpl = x } }
+                    F("Kapasitas tangki (liter)", tank, true) { x -> man { tank = x } }
+                    Text("Bahan bakar", color = Muted)
+                    Chips(listOf("Bensin", "Solar", "Listrik"), fuel) { x -> man { fuel = x } }
+                    F("Jenis mesin", engine) { x -> man { engine = x } }
+                    F("Jumlah silinder", cyl, true) { x -> man { cyl = x } }
+                    F("Tenaga (mis. 8,7 PS)", hp) { x -> man { hp = x } }
+                    F("Torsi (mis. 9 Nm)", torque) { x -> man { torque = x } }
+                    F("Kecepatan maksimum (dari pabrikan)", vmax) { x -> man { vmax = x } }
+                    F("Spesifikasi servis (oli, busi, dll.)", svc) { x -> man { svc = x } }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = saveMine, onCheckedChange = { saveMine = it })
+                        Text("Simpan ke database saya")
+                    }
+                }
                 F("Kilometer saat ini", odo, true) { odo = it }
-                F("Tenaga (opsional, mis. 8,7 HP)", hp) { hp = it }
-                F("Torsi (opsional)", torque) { torque = it }
-                F("Kecepatan maksimum (opsional, dari pabrikan)", vmax) { vmax = it }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                if (brand.isNotBlank() || model.isNotBlank()) {
-                    val v = Vehicle(e?.id ?: 0L, type, brand.trim(), model.trim(), year.toIntOrNull() ?: 0,
-                        cc.toIntOrNull() ?: 0, engine.trim(), fuel, kmpl.d(), tank.d(), odo.d(),
-                        hp.trim(), torque.trim(), vmax.trim())
+                if (brand.isBlank() && model.isBlank()) {
+                    msg = "Isi merek atau model dulu."
+                } else {
+                    if (status.isBlank()) {
+                        fill(Catalog.resolve(type, brand, model, year.toIntOrNull() ?: 0, cc.toIntOrNull() ?: 0, mine))
+                    }
+                    val y = year.toIntOrNull() ?: 0
+                    val v = Vehicle(
+                        e?.id ?: 0L, type, brand.trim(), model.trim(), y, cc.toIntOrNull() ?: 0,
+                        engine.trim(), fuel, kmpl.d(), tank.d(), odo.d(), hp.trim(), torque.trim(), vmax.trim(),
+                        cyl.toIntOrNull() ?: 0, status, src, svc.trim(), note
+                    )
                     val id = st.db.saveVehicle(v)
+                    if (saveMine && status == ST_MAN) {
+                        st.db.saveMySpec(
+                            Spec(type, brand.trim(), model.trim(), y, if (y > 0) y else 9999, v.cc, engine.trim(),
+                                v.cyl, fuel, v.kmpl, v.tank, hp.trim(), torque.trim(), vmax.trim(), svc.trim(), "Database saya", "")
+                        )
+                    }
                     if (e == null) st.setActive(id)
                     st.bump(); close()
                 }
@@ -422,7 +600,15 @@ fun Perawatan(st: Store, go: (Int) -> Unit) {
     var edit by remember { mutableStateOf<Item?>(null) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Odometer " + n(v.odo, 0) + " km", fontWeight = FontWeight.Bold)
-        Small("Interval bawaan bersifat umum. Ketuk item untuk menyesuaikan dengan buku manual kendaraan Anda.")
+        Small("Interval bawaan adalah angka umum (ESTIMASI), bukan rekomendasi pabrikan. Ketuk item untuk menyesuaikan dengan buku manual kendaraan Anda.")
+        val nxt = items.filter { it.intKm > 0 || it.intDays > 0 }.maxByOrNull { ratio(it, v.odo) }
+        if (nxt != null) {
+            Panel {
+                Text("Servis berikutnya", fontWeight = FontWeight.Bold)
+                Text(nxt.name, color = stColor(statusOf(ratio(nxt, v.odo))))
+                Small("Jatuh tempo: " + dueText(nxt, v.odo))
+            }
+        }
         items.forEach { i ->
             val s = statusOf(ratio(i, v.odo))
             Panel(Modifier.clickable { edit = i }) {
@@ -565,7 +751,7 @@ fun LogDialog(st: Store, v: Vehicle, close: () -> Unit) {
 fun SettingsScreen(st: Store) {
     val ctx = LocalContext.current
     var msg by remember { mutableStateOf("") }
-    val prices = remember { mutableStateMapOf<String, String>().apply { FUELS.forEach { put(it, trim(st.price(it))) } } }
+    val prices = remember { mutableStateMapOf<String, String>().apply { (FUELS + "Listrik").forEach { put(it, trim(st.price(it))) } } }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { u ->
         if (u != null) {
             try {
@@ -587,8 +773,8 @@ fun SettingsScreen(st: Store) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Harga BBM (Rp per liter)", fontWeight = FontWeight.Bold)
         Small("Isi sesuai harga di SPBU Anda. Angka awal hanyalah contoh.")
-        FUELS.forEach { f ->
-            F(f, prices[f] ?: "", true) { prices[f] = it; st.setPrice(f, it.d()) }
+        (FUELS + "Listrik").forEach { f ->
+            F(if (f == "Listrik") "Listrik (per kWh)" else f, prices[f] ?: "", true) { prices[f] = it; st.setPrice(f, it.d()) }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         Text("Backup dan restore", fontWeight = FontWeight.Bold)
