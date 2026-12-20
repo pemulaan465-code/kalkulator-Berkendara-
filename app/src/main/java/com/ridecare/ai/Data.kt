@@ -14,7 +14,9 @@ data class Vehicle(
     val id: Long, val type: String, val brand: String, val model: String,
     val year: Int, val cc: Int, val engine: String, val fuel: String,
     val kmpl: Double, val tank: Double, val odo: Double,
-    val hp: String, val torque: String, val vmax: String
+    val hp: String, val torque: String, val vmax: String,
+    val cyl: Int = 0, val status: String = "", val src: String = "",
+    val svc: String = "", val note: String = ""
 ) {
     val name: String get() = "$brand $model".trim()
 }
@@ -53,6 +55,9 @@ fun statusOf(r: Double): Status = when {
 
 // Interval bawaan bersifat umum. Pengguna wajib menyesuaikan dengan buku manual kendaraan.
 fun defaultItems(type: String): List<Triple<String, Int, Int>> {
+    if (type == "Kendaraan listrik") return listOf(
+        Triple("Kampas rem", 20000, 730), Triple("Ban", 40000, 1460), Triple("Aki 12V", 0, 1095)
+    )
     val motor = type == "Sepeda motor"
     return if (motor) listOf(
         Triple("Oli mesin", 2000, 90), Triple("Oli gardan", 8000, 180),
@@ -69,16 +74,30 @@ fun defaultItems(type: String): List<Triple<String, Int, Int>> {
     )
 }
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "ridecare.db", null, 1) {
-    private val tables = listOf("vehicles", "items", "logs")
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "ridecare.db", null, 2) {
+    private val tables = listOf("vehicles", "items", "logs", "myspecs")
 
     override fun onCreate(d: SQLiteDatabase) {
-        d.execSQL("CREATE TABLE vehicles(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, brand TEXT, model TEXT, year INTEGER, cc INTEGER, engine TEXT, fuel TEXT, kmpl REAL, tank REAL, odo REAL, hp TEXT, torque TEXT, vmax TEXT)")
+        d.execSQL("CREATE TABLE vehicles(id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, brand TEXT, model TEXT, year INTEGER, cc INTEGER, engine TEXT, fuel TEXT, kmpl REAL, tank REAL, odo REAL, hp TEXT, torque TEXT, vmax TEXT, cyl INTEGER DEFAULT 0, status TEXT DEFAULT '', src TEXT DEFAULT '', svc TEXT DEFAULT '', note TEXT DEFAULT '')")
         d.execSQL("CREATE TABLE items(id INTEGER PRIMARY KEY AUTOINCREMENT, vid INTEGER, name TEXT, last_km REAL, last_date TEXT, int_km INTEGER, int_days INTEGER)")
         d.execSQL("CREATE TABLE logs(id INTEGER PRIMARY KEY AUTOINCREMENT, vid INTEGER, date TEXT, cat TEXT, note TEXT, amount REAL, liters REAL, km REAL, odo REAL)")
+        createMySpecs(d)
     }
 
-    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {}
+    private fun createMySpecs(d: SQLiteDatabase) {
+        d.execSQL("CREATE TABLE IF NOT EXISTS myspecs(id INTEGER PRIMARY KEY AUTOINCREMENT, cat TEXT, brand TEXT, model TEXT, year_from INTEGER, year_to INTEGER, cc INTEGER, engine TEXT, cyl INTEGER, fuel TEXT, kmpl REAL, tank REAL, hp TEXT, torque TEXT, vmax TEXT, svc TEXT)")
+    }
+
+    override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {
+        if (o < 2) {
+            d.execSQL("ALTER TABLE vehicles ADD COLUMN cyl INTEGER DEFAULT 0")
+            d.execSQL("ALTER TABLE vehicles ADD COLUMN status TEXT DEFAULT ''")
+            d.execSQL("ALTER TABLE vehicles ADD COLUMN src TEXT DEFAULT ''")
+            d.execSQL("ALTER TABLE vehicles ADD COLUMN svc TEXT DEFAULT ''")
+            d.execSQL("ALTER TABLE vehicles ADD COLUMN note TEXT DEFAULT ''")
+            createMySpecs(d)
+        }
+    }
 
     private fun <T> query(sql: String, args: Array<String> = emptyArray(), f: (Cursor) -> T): List<T> {
         val out = ArrayList<T>()
@@ -91,7 +110,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "ridecare.db", null, 1) {
             c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "",
             c.getInt(4), c.getInt(5), c.getString(6) ?: "", c.getString(7) ?: "",
             c.getDouble(8), c.getDouble(9), c.getDouble(10),
-            c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: ""
+            c.getString(11) ?: "", c.getString(12) ?: "", c.getString(13) ?: "",
+            c.getInt(14), c.getString(15) ?: "", c.getString(16) ?: "",
+            c.getString(17) ?: "", c.getString(18) ?: ""
         )
     }
 
@@ -101,6 +122,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "ridecare.db", null, 1) {
         cv.put("year", v.year); cv.put("cc", v.cc); cv.put("engine", v.engine)
         cv.put("fuel", v.fuel); cv.put("kmpl", v.kmpl); cv.put("tank", v.tank)
         cv.put("odo", v.odo); cv.put("hp", v.hp); cv.put("torque", v.torque); cv.put("vmax", v.vmax)
+        cv.put("cyl", v.cyl); cv.put("status", v.status); cv.put("src", v.src)
+        cv.put("svc", v.svc); cv.put("note", v.note)
         if (v.id == 0L) {
             val id = writableDatabase.insert("vehicles", null, cv)
             val today = LocalDate.now().toString()
@@ -158,6 +181,26 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "ridecare.db", null, 1) {
         writableDatabase.delete("logs", "id=?", arrayOf(id.toString()))
     }
 
+    fun mySpecs(): List<Spec> = query("SELECT * FROM myspecs ORDER BY id") { c ->
+        Spec(
+            c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "",
+            c.getInt(4), c.getInt(5), c.getInt(6), c.getString(7) ?: "", c.getInt(8),
+            c.getString(9) ?: "", c.getDouble(10), c.getDouble(11),
+            c.getString(12) ?: "", c.getString(13) ?: "", c.getString(14) ?: "",
+            c.getString(15) ?: "", "Database saya", ""
+        )
+    }
+
+    fun saveMySpec(s: Spec) {
+        val cv = ContentValues()
+        cv.put("cat", s.cat); cv.put("brand", s.brand); cv.put("model", s.model)
+        cv.put("year_from", s.yearFrom); cv.put("year_to", s.yearTo); cv.put("cc", s.cc)
+        cv.put("engine", s.engine); cv.put("cyl", s.cyl); cv.put("fuel", s.fuel)
+        cv.put("kmpl", s.kmpl); cv.put("tank", s.tank); cv.put("hp", s.hp)
+        cv.put("torque", s.torque); cv.put("vmax", s.vmax); cv.put("svc", s.svc)
+        writableDatabase.insert("myspecs", null, cv)
+    }
+
     fun export(): String {
         val o = JSONObject()
         for (t in tables) {
@@ -185,12 +228,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "ridecare.db", null, 1) {
     fun restore(text: String) {
         val o = JSONObject(text)
         if (!o.has("vehicles") || !o.has("items") || !o.has("logs")) throw IllegalArgumentException("bukan file backup")
+        val rows = HashMap<String, JSONArray>()
+        for (t in tables) rows[t] = o.optJSONArray(t) ?: JSONArray()
         val d = writableDatabase
         d.beginTransaction()
         try {
             for (t in tables) {
                 d.delete(t, null, null)
-                val a = o.getJSONArray(t)
+                val a = rows[t] ?: JSONArray()
                 for (i in 0 until a.length()) {
                     val r = a.getJSONObject(i)
                     val cv = ContentValues()
