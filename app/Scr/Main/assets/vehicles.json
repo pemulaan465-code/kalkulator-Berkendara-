@@ -1,0 +1,42 @@
+[
+  {
+    "cat": "Sepeda motor", "brand": "Honda", "model": "BeAT",
+    "from": 2020, "to": 9999, "cc": 110,
+    "engine": "4-tak SOHC eSP, injeksi PGM-FI", "cyl": 1, "fuel": "Bensin",
+    "kmpl": 60.6, "tank": 4.2,
+    "hp": "9,0 PS @ 7.500 rpm", "torque": "9,3 Nm @ 5.500 rpm", "vmax": "",
+    "svc": "Oli mesin 0,65 L (penggantian periodik). Busi NGK MR9C-9N atau Denso U27EPR9-N9.",
+    "src": "Rilis dan brosur AHM via Autofun, Detik, Carmudi",
+    "note": "Konsumsi 60,6 km/L adalah klaim AHM (uji ECE R40, ISS aktif); di jalan biasanya lebih rendah. Varian BeAT Street punya klaim konsumsi berbeda."
+  },
+  {
+    "cat": "Sepeda motor", "brand": "Yamaha", "model": "NMAX",
+    "from": 2021, "to": 2023, "cc": 155,
+    "engine": "4-tak SOHC 4 katup VVA, Blue Core, injeksi, pendingin cairan", "cyl": 1, "fuel": "Bensin",
+    "kmpl": 38, "tank": 7.1,
+    "hp": "15,4 PS @ 8.000 rpm", "torque": "13,9 Nm @ 6.500 rpm", "vmax": "",
+    "svc": "",
+    "src": "Autofun dan lembar data Yamaha Eropa (kapasitas tangki)",
+    "note": "Konsumsi 38 km/L adalah titik tengah hasil uji media 37-40 km/L pemakaian harian, bukan klaim pabrikan. Versi 2020 tercatat 15,3 PS."
+  },
+  {
+    "cat": "Mobil", "brand": "Toyota", "model": "Avanza",
+    "from": 2022, "to": 9999, "cc": 1500,
+    "engine": "2NR-VE 1.496 cc, 4 silinder segaris, DOHC 16 katup, Dual VVT-i", "cyl": 4, "fuel": "Bensin",
+    "kmpl": 11.5, "tank": 43,
+    "hp": "106 PS @ 6.000 rpm", "torque": "137 Nm @ 4.200 rpm", "vmax": "",
+    "svc": "",
+    "src": "Leaflet Toyota Astra Motor (Feb 2022) dan Autofun",
+    "note": "Konsumsi 11,5 km/L dari klaim 8,7 L/100 km untuk varian 1.5 G MT; varian lain bisa berbeda. Mesin 1.3 tidak tercakup."
+  },
+  {
+    "cat": "Mobil", "brand": "Toyota", "model": "Avanza Veloz",
+    "from": 2022, "to": 9999, "cc": 1500,
+    "engine": "2NR-VE 1.496 cc, 4 silinder segaris, DOHC 16 katup, Dual VVT-i", "cyl": 4, "fuel": "Bensin",
+    "kmpl": 0, "tank": 45,
+    "hp": "106 PS @ 6.000 rpm", "torque": "137 Nm @ 4.200 rpm", "vmax": "",
+    "svc": "",
+    "src": "Autofun dan Moladin",
+    "note": "Klaim konsumsi pabrikan belum ditemukan. Mesin 1.3 tidak tercakup."
+  }
+]
